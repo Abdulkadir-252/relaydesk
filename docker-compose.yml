@@ -1,0 +1,42 @@
+# Full local stack: API + PostgreSQL + Mailpit (catches every outgoing email).
+#   docker compose up --build
+#   Dashboard: http://localhost:3000   API docs: http://localhost:3000/docs   Mailbox: http://localhost:8025
+services:
+  app:
+    build: .
+    ports: ["3000:3000"]
+    environment:
+      NODE_ENV: production
+      APP_URL: http://localhost:3000
+      DATABASE_URL: postgres://relaydesk:relaydesk@db:5432/relaydesk
+      JWT_SECRET: ${JWT_SECRET:-local-dev-only-secret-change-me-0123456789}
+      EMAIL_PROVIDER: smtp
+      EMAIL_FROM: RelayDesk <support@relaydesk.local>
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+      INBOUND_DOMAIN: inbound.relaydesk.local
+      INBOUND_WEBHOOK_SECRET: ${INBOUND_WEBHOOK_SECRET:-local-dev-inbound-secret}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    depends_on:
+      db: { condition: service_healthy }
+      mailpit: { condition: service_started }
+    restart: unless-stopped
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: relaydesk
+      POSTGRES_PASSWORD: relaydesk
+      POSTGRES_DB: relaydesk
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U relaydesk"]
+      interval: 3s
+      retries: 20
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports: ["8025:8025", "1025:1025"]
+
+volumes:
+  pgdata:

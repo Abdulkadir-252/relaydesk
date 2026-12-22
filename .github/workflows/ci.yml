@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Typecheck & tests (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run test:coverage
+      - run: npm run build
+      - name: Dependency audit (production deps)
+        run: npm audit --omit=dev --audit-level=high
+
+  postgres:
+    name: End-to-end against PostgreSQL + Mailpit
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: relaydesk
+          POSTGRES_PASSWORD: relaydesk
+          POSTGRES_DB: relaydesk
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U relaydesk" --health-interval 3s --health-retries 20
+      mailpit:
+        image: axllent/mailpit:latest
+        ports: ["1025:1025", "8025:8025"]
+    env:
+      DATABASE_URL: postgres://relaydesk:relaydesk@localhost:5432/relaydesk
+      JWT_SECRET: ci-only-secret-ci-only-secret-ci-only-0
+      EMAIL_PROVIDER: smtp
+      SMTP_HOST: localhost
+      SMTP_PORT: "1025"
+      OUTBOX_POLL_MS: "500"
+      INBOUND_WEBHOOK_SECRET: ci-inbound-secret-123
+      LOG_LEVEL: warn
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Start server
+        run: |
+          NODE_ENV=production node dist/server.js &
+          for i in $(seq 1 30); do curl -sf localhost:3000/ready && break; sleep 1; done
+      - name: Smoke test (signup → email delivered to Mailpit → ticket → reply email)
+        run: node scripts/smoke.mjs
+
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t relaydesk:ci .
+      - name: Container boots and passes its health check
+        run: |
+          docker run -d --name rd -p 3000:3000 \
+            -e NODE_ENV=development -e DATABASE_URL=pglite://memory \
+            -e JWT_SECRET=ci-only-secret-ci-only-secret-ci-only-0 relaydesk:ci
+          for i in $(seq 1 30); do curl -sf localhost:3000/ready && break; sleep 1; done
+          curl -sf localhost:3000/ready
+          curl -sf localhost:3000/docs/json | grep -q '"openapi":"3.1.0"'
