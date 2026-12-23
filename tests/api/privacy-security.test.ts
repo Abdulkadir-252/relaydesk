@@ -90,6 +90,13 @@ describe("platform security", () => {
     expect(res.headers["x-powered-by"]).toBeUndefined();
   });
 
+  it("lets only /health be read cross-origin, for the portfolio's wake-up ping", async () => {
+    const health = await ctx.app.inject({ method: "GET", url: "/health" });
+    expect(health.headers["cross-origin-resource-policy"]).toBe("cross-origin");
+    const other = await ctx.app.inject({ method: "GET", url: "/api/v1/nope" });
+    expect(other.headers["cross-origin-resource-policy"]).toBe("same-origin");
+  });
+
   it("returns consistent JSON errors without leaking internals", async () => {
     const res = await ctx.app.inject({ method: "GET", url: "/api/v1/nope" });
     expect(res.statusCode).toBe(404);
