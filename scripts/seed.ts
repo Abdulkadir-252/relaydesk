@@ -6,7 +6,7 @@ import { eq } from "drizzle-orm";
 import { TriageService } from "../src/ai/service.js";
 import { loadConfig } from "../src/config.js";
 import { createDatabase } from "../src/db/client.js";
-import { messages, organizations, tickets, users } from "../src/db/schema.js";
+import { messages, organizations, savedReplies, tickets, users } from "../src/db/schema.js";
 import { hashPassword } from "../src/lib/password.js";
 import { createTicket, inboundAddress } from "../src/modules/tickets/service.js";
 
@@ -16,8 +16,20 @@ await database.migrate();
 const db = database.db;
 
 const email = "demo@relaydesk.local";
+/** Example saved replies. Added when the demo workspace has none. */
+async function addSavedReplies(orgId: string) {
+  const [any] = await db.select({ id: savedReplies.id }).from(savedReplies).where(eq(savedReplies.orgId, orgId)).limit(1);
+  if (any) return;
+  await db.insert(savedReplies).values([
+    { orgId, title: "Refund started", body: "Hi {{name}},\n\nSorry about that. I've started your refund, and you should see it within 3–5 business days.\n\nThanks for your patience." },
+    { orgId, title: "Ask for an order number", body: "Hi {{name}},\n\nHappy to help. Could you send me your order number? It starts with BC- and is in your confirmation email." },
+    { orgId, title: "Reset your password", body: "Hi {{name}},\n\nPlease choose \"Forgot password?\" on the sign-in page. The link we email you works for 30 minutes. If it doesn't arrive, check your spam folder and let me know." },
+  ]);
+}
+
 const [existing] = await db.select().from(users).where(eq(users.email, email));
 if (existing) {
+  await addSavedReplies(existing.orgId);
   console.log("Demo data already present. Sign in as demo@relaydesk.local / demo-password-123");
   await database.close();
   process.exit(0);
@@ -39,6 +51,8 @@ const samples = [
   { from: "mert@example.com", name: "Mert Şahin", subject: "Feature idea: decaf option in bundles", body: "It would be great if the tasting bundles had a decaf option. Love your beans!", channel: "email" as const },
   { from: "lena@example.com", name: "Lena Fischer", subject: "Locked out of my account", body: "I can't log in anymore, it says my password is wrong but I'm sure it's correct. Frustrated.", channel: "email" as const },
 ];
+
+await addSavedReplies(org!.id);
 
 const triage = new TriageService(db, cfg, { warn: console.warn, error: console.error } as never);
 for (const [i, s] of samples.entries()) {

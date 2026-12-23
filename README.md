@@ -7,6 +7,8 @@
 ![Node](https://img.shields.io/badge/node-%E2%89%A522-339933)
 ![OpenAPI 3.1](https://img.shields.io/badge/OpenAPI-3.1-6BA539)
 
+**Live demo:** https://relaydesk-ujeg.onrender.com (choose "Try the demo"; free hosting, so the first visit after a quiet spell takes about a minute)
+
 A small business points its support address at RelayDesk. Customer emails and contact-form submissions become tickets; each one is classified, prioritised and summarised automatically; agents reply from a dashboard or the REST API and the customer gets the answer by email, and their reply threads back onto the same ticket.
 
 ![Inbox](docs/screenshots/inbox.png)
@@ -19,7 +21,8 @@ A small business points its support address at RelayDesk. Customer emails and co
 
 | Area | What you get |
 |---|---|
-| **Tickets** | Per-organisation ticket numbers, status/priority/category/assignee, public replies and internal notes, search, filters, pagination |
+| **Tickets** | Per-organisation ticket numbers, status/priority/category/assignee, public replies and internal notes, search, filters, pagination, counts for open, urgent and unassigned tickets, CSV download |
+| **Saved replies** | Answers the whole team can reuse, inserted into a reply in one click with the customer's first name filled in |
 | **Email out** | Acknowledgement, agent replies, assignment notices, invitations, verification and password reset, sent through a **transactional outbox** with retries and exponential backoff. Pluggable providers: **SMTP** (Mailpit locally, or SES/Postmark/Mailgun), **Resend**, or console logging |
 | **Email in** | HMAC-signed, replay-protected webhook. `[#42]` tags in the subject thread replies onto the right ticket, and only the ticket's own customer can append to it |
 | **Public form** | Contact-form endpoint per organisation with consent capture, a honeypot field and per-IP rate limiting |
@@ -113,6 +116,7 @@ All endpoints are under `/api/v1`. Authenticate with `Authorization: Bearer <acc
 | `GET/PATCH/DELETE /org` | admin / owner | Name, AI on/off, retention days, delete organisation |
 | `GET /users` · `POST /users/invite` · `PATCH /users/:id` | admin | Team management |
 | `GET/POST /tickets` · `GET/PATCH/DELETE /tickets/:id` | agent | Tickets (delete is admin-only) |
+| `GET /tickets/stats` · `GET/POST /saved-replies` · `PUT/DELETE /saved-replies/:id` | agent | Inbox counts, saved replies |
 | `POST /tickets/:id/messages` · `POST /tickets/:id/triage` | agent | Reply / internal note, re-run triage |
 | `GET /audit` | admin | Audit log with filters |
 | `POST /privacy/contacts/export` · `/erase` | admin | Customer data-subject requests |
@@ -175,7 +179,7 @@ These features help you meet your obligations; they do not make a deployment com
 ## Testing
 
 ```bash
-npm test                 # 55 unit + API tests, no external services needed
+npm test                 # 61 unit + API tests, no external services needed
 npm run test:coverage
 npm run typecheck
 ```

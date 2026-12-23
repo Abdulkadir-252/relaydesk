@@ -1,4 +1,4 @@
-import { and, count, desc, eq, ilike, inArray, isNull, or, type SQL } from "drizzle-orm";
+import { and, count, desc, eq, ilike, inArray, isNull, or, type SQL, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
@@ -157,6 +157,31 @@ export async function ticketRoutes(app: FastifyInstance) {
       triage.enqueue(req.auth.orgId, ticket.id);
       reply.code(201);
       return toDto(await loadTicket(req.auth.orgId, ticket.id));
+    },
+  );
+
+  r.get(
+    "/stats",
+    {
+      schema: {
+        tags: ["tickets"],
+        summary: "Counts for the top of the inbox",
+        security: bearer,
+        response: { 200: z.object({ open: z.number(), urgent: z.number(), unassigned: z.number(), resolvedLast7Days: z.number() }) },
+      },
+    },
+    async (req) => {
+      const unfinished = sql`${tickets.status} in ('open', 'pending')`;
+      const [row] = await db
+        .select({
+          open: sql<number>`(count(*) filter (where ${tickets.status} = 'open'))::int`,
+          urgent: sql<number>`(count(*) filter (where ${unfinished} and ${tickets.priority} = 'urgent'))::int`,
+          unassigned: sql<number>`(count(*) filter (where ${unfinished} and ${tickets.assigneeId} is null))::int`,
+          resolvedLast7Days: sql<number>`(count(*) filter (where ${tickets.closedAt} > now() - interval '7 days'))::int`,
+        })
+        .from(tickets)
+        .where(eq(tickets.orgId, req.auth.orgId));
+      return row!;
     },
   );
 

@@ -3,8 +3,9 @@ import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { auditEvents, contacts, emailOutbox, messages, organizations, refreshTokens, tickets, users } from "../../db/schema.js";
+import { DEMO_LOGIN } from "../../lib/demo.js";
 import { audit } from "../../lib/audit.js";
-import { badRequest, notFound } from "../../lib/errors.js";
+import { badRequest, notFound, forbidden } from "../../lib/errors.js";
 import { verifyPassword } from "../../lib/password.js";
 import { normalizeEmail } from "../../lib/strings.js";
 import { ErrorResponse, PageMeta, Pagination, bearer } from "../common.js";
@@ -141,11 +142,12 @@ export async function accountRoutes(app: FastifyInstance) {
         summary: "Permanently delete the organisation and all of its data (owner)",
         security: bearer,
         body: z.object({ password: z.string().min(1).max(128), confirmSlug: z.string() }),
-        response: { 204: z.null(), 400: ErrorResponse },
+        response: { 204: z.null(), 400: ErrorResponse, 403: ErrorResponse },
       },
     },
     async (req, reply) => {
       const [u] = await db.select().from(users).where(eq(users.id, req.auth.id));
+      if (cfg.DEMO_ACCOUNT && req.auth.email === DEMO_LOGIN.email) throw forbidden("The shared demo cannot be deleted");
       const [o] = await db.select().from(organizations).where(eq(organizations.id, req.auth.orgId));
       if (req.body.confirmSlug !== o!.slug) throw badRequest("confirmSlug does not match the organisation slug");
       if (!u!.passwordHash || !(await verifyPassword(u!.passwordHash, req.body.password))) throw badRequest("Password is incorrect");

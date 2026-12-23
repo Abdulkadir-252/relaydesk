@@ -22,11 +22,13 @@ import type { Config } from "./config.js";
 import { createDatabase, type Database, type Db } from "./db/client.js";
 import { processOutbox } from "./email/outbox.js";
 import { createEmailProvider, type EmailProvider } from "./email/providers.js";
+import { DEMO_LOGIN } from "./lib/demo.js";
 import { AppError } from "./lib/errors.js";
 import { accountRoutes } from "./modules/account/routes.js";
 import { authRoutes } from "./modules/auth/routes.js";
 import { inboundRoutes } from "./modules/inbound/routes.js";
 import { publicRoutes } from "./modules/public/routes.js";
+import { savedReplyRoutes } from "./modules/saved-replies/routes.js";
 import { ticketRoutes } from "./modules/tickets/routes.js";
 import { userRoutes } from "./modules/users/routes.js";
 import { authPlugin } from "./plugins/auth.js";
@@ -160,6 +162,7 @@ export async function buildApp(config: Config, opts: BuildOptions = {}): Promise
         { name: "organization" },
         { name: "users" },
         { name: "tickets" },
+        { name: "saved replies" },
         { name: "inbound" },
         { name: "public" },
         { name: "audit" },
@@ -173,6 +176,7 @@ export async function buildApp(config: Config, opts: BuildOptions = {}): Promise
 
   // ───── routes ─────
   app.get("/health", { schema: { tags: ["health"], summary: "Liveness probe" } }, async () => ({ status: "ok" }));
+  app.get("/demo-account", { schema: { tags: ["health"], summary: "The shared demo sign-in, when this server is a public demo" } }, async () => ({ demo: config.DEMO_ACCOUNT ? DEMO_LOGIN : null }));
   app.get("/ready", { schema: { tags: ["health"], summary: "Readiness probe (checks the database)" } }, async (_req, reply) => {
     try {
       await database.db.execute(sql`select 1`);
@@ -188,6 +192,7 @@ export async function buildApp(config: Config, opts: BuildOptions = {}): Promise
       await api.register(accountRoutes);
       await api.register(userRoutes, { prefix: "/users" });
       await api.register(ticketRoutes, { prefix: "/tickets" });
+      await api.register(savedReplyRoutes, { prefix: "/saved-replies" });
       await api.register(publicRoutes, { prefix: "/public" });
       await api.register(inboundRoutes, { prefix: "/inbound" });
     },

@@ -25,7 +25,24 @@ function h(tag, attrs = {}, ...children) {
 const mount = (...nodes) => root.replaceChildren(...nodes);
 const fmt = (d) => new Date(d).toLocaleString();
 const badge = (text, cls = text) => h("span", { class: `badge ${cls}` }, text);
-const field = (label, input) => [h("label", {}, label), input];
+let fieldId = 0;
+/** A visible label tied to its input, so clicking it and screen readers both work. */
+const field = (label, input) => {
+  input.id ||= `f${++fieldId}`;
+  return [h("label", { for: input.id }, label), input];
+};
+/** Column headings; an empty one still gets a name for screen readers. */
+const headRow = (cols) => h("thead", {}, h("tr", {}, ...cols.map((c) => h("th", { scope: "col" }, c || h("span", { class: "sr" }, "Actions")))));
+/** On phones each row becomes a small card, so every cell carries its column name. */
+const labelCells = (cols, rows) => { for (const row of rows) [...row.children].forEach((td, i) => cols[i] && td.setAttribute("data-label", cols[i])); return rows; };
+/** Save rows as a spreadsheet file. Cells that start like a formula are quoted so Excel cannot run them. */
+function downloadCsv(filename, cols, rows) {
+  const cell = (v) => { let s = String(v ?? ""); if (/^[=+\-@\t\r]/.test(s) && !/^[+-]?[\d\s().-]+$/.test(s)) s = `'${s}`; return /[",\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s; };
+  const text = "\uFEFF" + [cols, ...rows].map((row) => row.map(cell).join(",")).join("\r\n");
+  const url = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
+  h("a", { href: url, download: filename }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 const msg = (text, kind = "error") => h("div", { class: `msg ${kind}` }, text);
 const query = () => new URLSearchParams(location.hash.split("?")[1] || "");
 
@@ -93,18 +110,29 @@ function formHandler(fn) {
 
 // ───────── public (signed-out) screens ─────────
 function authCard(title, sub, form, links) {
-  return h("div", { class: "auth" }, h("div", { class: "card" }, h("div", { class: "logo" }, "Relay", h("span", {}, "Desk")), h("h1", {}, title), h("p", { class: "sub" }, sub), form, links && h("div", { class: "links" }, ...links)));
+  return h("main", { class: "auth" }, h("div", { class: "card" }, h("div", { class: "logo" }, "Relay", h("span", {}, "Desk")), h("h1", {}, title), h("p", { class: "sub" }, sub), form, links && h("div", { class: "links" }, ...links)));
 }
 
-function loginView() {
+let demoAccount; // undefined until asked, null when this server is not a demo
+const isDemo = () => Boolean(demoAccount && me?.email === demoAccount.email);
+async function loadDemo() {
+  if (demoAccount === undefined) demoAccount = await fetch("/demo-account").then((r) => r.json()).then((r) => r.demo ?? null).catch(() => null);
+}
+
+async function loginView() {
+  await loadDemo();
+  const signIn = async (v) => { accessToken = (await api("/auth/login", { method: "POST", body: v })).accessToken; await loadSession(); go("#/tickets"); };
+  const demo = demoAccount && h("form", { class: "demo-box", onsubmit: formHandler(() => signIn(demoAccount)) },
+    h("button", { type: "submit", class: "secondary full" }, "Try the demo"),
+    h("p", { class: "muted" }, "A sample coffee company's support inbox. No sign-up."));
   const form = h(
     "form",
-    { onsubmit: formHandler(async (v) => { accessToken = (await api("/auth/login", { method: "POST", body: v })).accessToken; await loadSession(); go("#/tickets"); }) },
+    { onsubmit: formHandler(signIn) },
     field("Email", h("input", { name: "email", type: "email", required: true, autocomplete: "username" })),
     field("Password", h("input", { name: "password", type: "password", required: true, autocomplete: "current-password" })),
     h("button", { type: "submit", class: "full" }, "Sign in"),
   );
-  mount(authCard("Welcome back", "Sign in to your support workspace.", form, [h("a", { href: "#/signup" }, "Create a workspace"), h("a", { href: "#/forgot" }, "Forgot password?")]));
+  mount(authCard("Welcome back", "Sign in to your support workspace.", h("div", {}, form, demo), [h("a", { href: "#/signup" }, "Create a workspace"), h("a", { href: "#/forgot" }, "Forgot password?")]));
 }
 
 function signupView() {
@@ -153,18 +181,19 @@ async function verifyEmailView() {
 
 // ───────── signed-in shell ─────────
 function shell(active, title, actions, ...content) {
-  const link = (hash, label, key) => h("a", { href: hash, class: active === key ? "active" : "" }, label);
+  const link = (hash, label, key) => h("a", { href: hash, class: active === key ? "active" : "", "aria-current": active === key && "page" }, label);
   const isAdmin = me.role === "owner" || me.role === "admin";
   return h(
     "div",
     { class: "shell" },
     h(
       "nav",
-      { class: "side" },
+      { class: "side", "aria-label": "Main" },
       h("div", { class: "logo" }, "Relay", h("span", {}, "Desk")),
       link("#/tickets", "Inbox", "tickets"),
       link("#/tickets?assignee=me", "Assigned to me", "mine"),
       link("#/new", "New ticket", "new"),
+      link("#/replies", "Saved replies", "replies"),
       link("#/team", "Team", "team"),
       isAdmin && link("#/audit", "Audit log", "audit"),
       isAdmin && link("#/privacy", "Privacy requests", "privacy"),
@@ -172,30 +201,54 @@ function shell(active, title, actions, ...content) {
       h("div", { class: "spacer" }),
       h("div", { class: "who" }, `${me.name} · ${me.role}`, h("br"), org.name, h("br"), h("a", { href: "#/logout" }, "Sign out")),
     ),
-    h("main", { class: "main" }, h("div", { class: "top" }, h("h2", {}, title), actions || h("span")), ...content),
+    h("main", { class: "main" }, isDemo() && h("p", { class: "demo-note" }, "This is a shared demo. Try anything, but don't enter real personal details: other visitors see your changes."), h("div", { class: "top" }, h("h1", {}, title), actions || h("span")), ...content),
   );
+}
+
+/** Every ticket that matches the current filters, not only the page on screen. */
+async function exportTickets(filters) {
+  const all = [];
+  for (let page = 1; ; page++) {
+    const p = new URLSearchParams(filters);
+    p.set("page", page);
+    p.set("pageSize", 100);
+    const r = await api(`/tickets?${p}`);
+    all.push(...r.data);
+    if (!r.data.length || all.length >= r.meta.total) break;
+  }
+  downloadCsv("tickets.csv", ["Number", "Subject", "Customer", "Email", "Status", "Priority", "Category", "Channel", "Created", "Updated"], all.map((t) => [t.number, t.subject, t.contact.name, t.contact.email, t.status, t.priority, t.category, t.channel, t.createdAt, t.updatedAt]));
 }
 
 async function ticketsView() {
   const q = query();
   const params = new URLSearchParams();
   for (const k of ["status", "priority", "assignee", "q", "page"]) if (q.get(k)) params.set(k, q.get(k));
-  const data = await api(`/tickets?${params}`);
+  const [data, stats] = await Promise.all([api(`/tickets?${params}`), api("/tickets/stats")]);
   const setFilter = (k, v) => { const p = new URLSearchParams(params); v ? p.set(k, v) : p.delete(k); p.delete("page"); go(`#/tickets?${p}`); };
-  const select = (k, opts) => h("select", { onchange: (e) => setFilter(k, e.target.value) }, h("option", { value: "" }, `Any ${k}`), ...opts.map((o) => h("option", { value: o, selected: q.get(k) === o }, o)));
+  const select = (k, opts) => h("select", { "aria-label": k[0].toUpperCase() + k.slice(1), onchange: (e) => setFilter(k, e.target.value) }, h("option", { value: "" }, `Any ${k}`), ...opts.map((o) => h("option", { value: o, selected: q.get(k) === o }, o)));
   const filters = h(
     "div",
     { class: "row filters" },
     select("status", ["open", "pending", "resolved", "closed"]),
     select("priority", ["urgent", "high", "normal", "low"]),
-    h("input", { placeholder: "Search subject or email…", value: q.get("q") || "", onchange: (e) => setFilter("q", e.target.value) }),
+    h("select", { "aria-label": "Assignee", onchange: (e) => setFilter("assignee", e.target.value) }, ...[["", "Any assignee"], ["me", "Assigned to me"], ["none", "Unassigned"]].map(([v, label]) => h("option", { value: v, selected: (q.get("assignee") || "") === v }, label))),
+    h("input", { type: "search", "aria-label": "Search tickets", placeholder: "Search subject or email…", value: q.get("q") || "", onchange: (e) => setFilter("q", e.target.value) }),
+    data.meta.total > 0 && h("button", { class: "secondary small", onclick: async (e) => { e.target.disabled = true; try { await exportTickets(params); } catch (err) { alert(err.message); } finally { e.target.disabled = false; } } }, "Download CSV"),
   );
+  const stat = (n, label, hash) => h("a", { class: "stat", href: hash }, h("strong", {}, String(n)), h("span", {}, label));
+  const summary = h("div", { class: "stats" },
+    stat(stats.open, "open", "#/tickets?status=open"),
+    stat(stats.urgent, "urgent", "#/tickets?priority=urgent"),
+    stat(stats.unassigned, "unassigned", "#/tickets?assignee=none"),
+    stat(stats.resolvedLast7Days, "resolved in 7 days", "#/tickets?status=resolved"),
+  );
+  const cols = ["#", "Subject", "Customer", "Status", "Priority", "AI category", "Updated"];
   const rows = data.data.map((t) =>
     h(
       "tr",
       { class: "click", onclick: () => go(`#/tickets/${t.id}`) },
       h("td", { class: "num" }, `#${t.number}`),
-      h("td", {}, h("strong", {}, t.subject), h("div", { class: "muted" }, t.ai.summary || t.contact.email)),
+      h("td", { class: "lead" }, h("a", { class: "row-link", href: `#/tickets/${t.id}` }, h("strong", {}, t.subject)), h("div", { class: "muted" }, t.ai.summary || t.contact.email)),
       h("td", {}, t.contact.name || t.contact.email),
       h("td", {}, badge(t.status)),
       h("td", {}, badge(t.priority)),
@@ -211,10 +264,11 @@ async function ticketsView() {
       q.get("assignee") === "me" ? "mine" : "tickets",
       q.get("assignee") === "me" ? "Assigned to me" : "Inbox",
       h("button", { onclick: () => go("#/new") }, "New ticket"),
+      summary,
       filters,
       h("div", { style: "height:14px" }),
       rows.length
-        ? h("table", {}, h("thead", {}, h("tr", {}, ...["#", "Subject", "Customer", "Status", "Priority", "AI category", "Updated"].map((c) => h("th", {}, c)))), h("tbody", {}, ...rows))
+        ? h("table", { class: "stack" }, headRow(cols), h("tbody", {}, ...labelCells(cols, rows)))
         : h("div", { class: "card muted" }, "No tickets match. Customers can email ", h("strong", {}, org.inboundAddress), " or use the public contact form."),
       h("div", { class: "pager muted" }, `${data.meta.total} tickets`, h("span", { class: "row" }, page > 1 && h("a", { href: pageLink(page - 1) }, "← Prev"), `Page ${page} of ${pages}`, page < pages && h("a", { href: pageLink(page + 1) }, "Next →"))),
     ),
@@ -222,16 +276,26 @@ async function ticketsView() {
 }
 
 async function ticketView(id) {
-  const [t, team] = await Promise.all([api(`/tickets/${id}`), api("/users/assignable")]);
+  const [t, team, saved] = await Promise.all([api(`/tickets/${id}`), api("/users/assignable"), api("/saved-replies")]);
   const names = Object.fromEntries(team.data.map((u) => [u.id, u.name]));
   const patch = async (body) => { await api(`/tickets/${id}`, { method: "PATCH", body }); render(); };
   const sel = (key, opts, current, labels = {}) =>
-    h("select", { onchange: (e) => patch({ [key]: e.target.value || null }) }, ...opts.map((o) => h("option", { value: o, selected: (current ?? "") === o }, labels[o] ?? (o || "Unassigned"))));
+    h("select", { "aria-label": key === "assigneeId" ? "Assignee" : key[0].toUpperCase() + key.slice(1), onchange: (e) => patch({ [key]: e.target.value || null }) }, ...opts.map((o) => h("option", { value: o, selected: (current ?? "") === o }, labels[o] ?? (o || "Unassigned"))));
 
-  const replyBox = h("textarea", { name: "body", required: true, placeholder: "Write a reply to the customer…" });
+  const replyBox = h("textarea", { name: "body", required: true, "aria-label": "Reply", placeholder: "Write a reply to the customer…" });
+  const firstName = (t.contact.name || "").trim().split(/\s+/)[0] || "there";
+  const insertReply = h("select", { class: "insert-reply", "aria-label": "Insert a saved reply", onchange: (e) => {
+    const r = saved.data.find((x) => x.id === e.target.value);
+    e.target.value = "";
+    if (!r) return;
+    const text = r.body.replaceAll("{{name}}", firstName);
+    replyBox.value = replyBox.value.trim() ? `${replyBox.value.trimEnd()}\n\n${text}` : text;
+    replyBox.focus();
+  } }, h("option", { value: "" }, "Insert a saved reply"), ...saved.data.map((r) => h("option", { value: r.id }, r.title)));
   const reply = h(
     "form",
     { class: "card", onsubmit: formHandler(async (v) => { await api(`/tickets/${id}/messages`, { method: "POST", body: { body: v.body, internal: v.internal === "on" } }); render(); }) },
+    h("div", { class: "row", style: "justify-content:space-between;margin-bottom:10px" }, h("h2", { class: "card-title" }, "Reply"), saved.data.length ? insertReply : h("a", { href: "#/replies" }, "Add saved replies")),
     replyBox,
     h("div", { class: "row", style: "justify-content:space-between;margin-top:10px" }, h("label", { class: "check" }, h("input", { type: "checkbox", name: "internal" }), "Internal note (not emailed)"), h("button", { type: "submit" }, "Send")),
   );
@@ -248,10 +312,10 @@ async function ticketView(id) {
   const ai = h(
     "div",
     { class: "card ai-panel" },
-    h("h3", {}, "AI triage", badge(t.ai.source || "pending", "ai")),
+    h("h2", { class: "card-title" }, "AI triage", badge(t.ai.source || "pending", "ai")),
     t.ai.summary ? h("p", { class: "summary" }, t.ai.summary) : h("p", { class: "muted" }, "Not triaged yet."),
     t.ai.sentiment && h("p", { class: "muted" }, `Sentiment: ${t.ai.sentiment}`),
-    t.ai.suggestedReply && [h("label", {}, "Suggested first reply"), h("div", { class: "reply" }, t.ai.suggestedReply), h("button", { class: "secondary small", style: "margin-top:8px", onclick: () => { replyBox.value = t.ai.suggestedReply; replyBox.focus(); } }, "Use as draft")],
+    t.ai.suggestedReply && [h("p", { class: "muted" }, "Suggested first reply"), h("div", { class: "reply" }, t.ai.suggestedReply), h("button", { class: "secondary small", style: "margin-top:8px", onclick: () => { replyBox.value = t.ai.suggestedReply; replyBox.focus(); } }, "Use as draft")],
     h("div", { style: "margin-top:12px" }, h("button", { class: "secondary small", onclick: async (e) => { e.target.disabled = true; await api(`/tickets/${id}/triage`, { method: "POST" }); render(); } }, "Re-run triage")),
   );
 
@@ -287,34 +351,51 @@ function newTicketView() {
   mount(shell("new", "New ticket", null, form));
 }
 
+async function repliesView() {
+  const data = await api("/saved-replies");
+  const editing = data.data.find((r) => r.id === query().get("edit"));
+  const form = h(
+    "form",
+    { class: "card", style: "max-width:640px;margin-bottom:16px", onsubmit: formHandler(async (v) => { await api(`/saved-replies${editing ? `/${editing.id}` : ""}`, { method: editing ? "PUT" : "POST", body: v }); go("#/replies"); }) },
+    h("h2", { class: "card-title" }, editing ? "Edit saved reply" : "New saved reply"),
+    field("Title", h("input", { name: "title", required: true, maxlength: 80, value: editing?.title || "" })),
+    field("Message", h("textarea", { name: "body", required: true, maxlength: 5000, value: editing?.body || "" })),
+    h("p", { class: "muted" }, "Write {{name}} where the customer's first name should go."),
+    h("div", { class: "row" }, h("button", { type: "submit" }, editing ? "Save changes" : "Add saved reply"), editing && h("a", { href: "#/replies" }, "Stop editing")),
+  );
+  const remove = async (r) => { if (!confirm(`Delete "${r.title}"?`)) return; await api(`/saved-replies/${r.id}`, { method: "DELETE" }); go("#/replies"); };
+  const list = data.data.map((r) => h("section", { class: "card saved-reply" }, h("h2", { class: "card-title" }, r.title), h("p", { class: "body" }, r.body), h("div", { class: "row" }, h("a", { href: `#/replies?edit=${r.id}` }, "Edit"), h("button", { class: "secondary small", onclick: () => remove(r) }, "Delete"))));
+  mount(shell("replies", "Saved replies", null, form, ...(list.length ? list : [h("p", { class: "muted" }, "No saved replies yet. Add the answers your team writes most often.")])));
+}
+
 async function teamView() {
   const users = await api("/users");
   const isAdmin = me.role === "owner" || me.role === "admin";
   const invite = isAdmin && h(
     "form",
     { class: "card row", style: "margin-bottom:16px", onsubmit: formHandler(async (v) => { await api("/users/invite", { method: "POST", body: v }); render(); }) },
-    h("input", { name: "email", type: "email", placeholder: "teammate@company.com", required: true, style: "width:280px" }),
-    h("select", { name: "role", style: "width:auto" }, h("option", { value: "agent" }, "Agent"), me.role === "owner" && h("option", { value: "admin" }, "Admin")),
+    h("input", { name: "email", type: "email", "aria-label": "Teammate's email", placeholder: "teammate@company.com", required: true, style: "width:280px" }),
+    h("select", { name: "role", "aria-label": "Role", style: "width:auto" }, h("option", { value: "agent" }, "Agent"), me.role === "owner" && h("option", { value: "admin" }, "Admin")),
     h("button", { type: "submit" }, "Send invite"),
   );
   const rows = users.data.map((u) =>
     h(
       "tr",
       {},
-      h("td", {}, h("strong", {}, u.name), h("div", { class: "muted" }, u.email)),
+      h("td", { class: "lead" }, h("strong", {}, u.name), h("div", { class: "muted" }, u.email)),
       h("td", {}, badge(u.role)),
       h("td", {}, u.invitePending ? badge("invited", "pending") : u.isActive ? badge("active", "resolved") : badge("deactivated", "urgent")),
       h("td", { class: "muted" }, u.lastLoginAt ? fmt(u.lastLoginAt) : "—"),
       h("td", {}, isAdmin && u.id !== me.id && u.role !== "owner" && h("button", { class: "secondary small", onclick: async () => { await api(`/users/${u.id}`, { method: "PATCH", body: { isActive: !u.isActive } }); render(); } }, u.isActive ? "Deactivate" : "Reactivate")),
     ),
   );
-  mount(shell("team", "Team", null, invite, h("table", {}, h("thead", {}, h("tr", {}, ...["Member", "Role", "Status", "Last sign-in", ""].map((c) => h("th", {}, c)))), h("tbody", {}, ...rows))));
+  mount(shell("team", "Team", null, invite, h("table", { class: "stack" }, headRow(["Member", "Role", "Status", "Last sign-in", ""]), h("tbody", {}, ...labelCells(["Member", "Role", "Status", "Last sign-in", ""], rows)))));
 }
 
 async function auditView() {
   const data = await api("/audit?pageSize=50");
   const rows = data.data.map((e) => h("tr", {}, h("td", { class: "muted" }, fmt(e.createdAt)), h("td", {}, h("code", {}, e.action)), h("td", { class: "muted" }, e.targetType ? `${e.targetType} ${e.targetId?.slice(0, 8)}` : ""), h("td", { class: "muted" }, e.ip || "")));
-  mount(shell("audit", "Audit log", h("span", { class: "muted" }, `${data.meta.total} events`), h("table", {}, h("thead", {}, h("tr", {}, ...["When", "Action", "Target", "IP"].map((c) => h("th", {}, c)))), h("tbody", {}, ...rows))));
+  mount(shell("audit", "Audit log", h("span", { class: "muted" }, `${data.meta.total} events`), h("table", { class: "stack" }, headRow(["When", "Action", "Target", "IP"]), h("tbody", {}, ...labelCells(["When", "Action", "Target", "IP"], rows)))));
 }
 
 function privacyView() {
@@ -339,7 +420,7 @@ function settingsView() {
   const orgForm = h(
     "form",
     { class: "card", style: "max-width:640px;margin-bottom:16px", onsubmit: formHandler(async (v, f) => { org = await api("/org", { method: "PATCH", body: { name: v.name, aiEnabled: v.aiEnabled === "on", retentionDays: Number(v.retentionDays) } }); f.append(msg("Saved", "ok")); }) },
-    h("h3", { style: "margin-top:0" }, "Workspace"),
+    h("h2", { class: "card-title" }, "Workspace"),
     field("Name", h("input", { name: "name", value: org.name, disabled: !isAdmin })),
     field("Inbound email address", h("input", { value: org.inboundAddress, readonly: true })),
     field("Public contact form endpoint", h("input", { value: `${location.origin}/api/v1/public/${org.slug}/tickets`, readonly: true })),
@@ -350,7 +431,7 @@ function settingsView() {
   const mine = h(
     "div",
     { class: "card", style: "max-width:640px" },
-    h("h3", { style: "margin-top:0" }, "Your data"),
+    h("h2", { class: "card-title" }, "Your data"),
     h("p", { class: "muted" }, "Download a copy of everything RelayDesk stores about you."),
     h("button", { class: "secondary", onclick: async () => { const res = await api("/me/export", { raw: true }); const blob = await res.blob(); const a = h("a", { href: URL.createObjectURL(blob), download: "relaydesk-my-data.json" }); a.click(); } }, "Export my data"),
   );
@@ -380,17 +461,17 @@ async function render() {
   try {
     if (publicRoutes[path]) return await publicRoutes[path]();
     if (!accessToken && !(await refresh())) return go("#/login");
-    if (!me) await loadSession();
+    if (!me) await Promise.all([loadSession(), loadDemo()]);
     if (path === "#/logout") {
       await api("/auth/logout", { method: "POST" }).catch(() => {});
       accessToken = me = org = null;
       return go("#/login");
     }
     if (path.startsWith("#/tickets/")) return await ticketView(path.slice("#/tickets/".length));
-    const views = { "#/tickets": ticketsView, "#/new": newTicketView, "#/team": teamView, "#/audit": auditView, "#/privacy": privacyView, "#/settings": settingsView };
+    const views = { "#/tickets": ticketsView, "#/new": newTicketView, "#/replies": repliesView, "#/team": teamView, "#/audit": auditView, "#/privacy": privacyView, "#/settings": settingsView };
     await (views[path] || ticketsView)();
   } catch (err) {
-    mount(h("div", { class: "main" }, h("div", { class: "card" }, h("h3", {}, "Something went wrong"), h("p", {}, err.message), h("a", { href: "#/tickets" }, "Back to inbox"))));
+    mount(h("main", { class: "main" }, h("div", { class: "card" }, h("h1", {}, "Something went wrong"), h("p", {}, err.message), h("a", { href: "#/tickets" }, "Back to inbox"))));
   }
 }
 

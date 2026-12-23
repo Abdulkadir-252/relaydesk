@@ -160,6 +160,22 @@ export const messages = pgTable(
   (t) => [index("messages_ticket_idx").on(t.ticketId)],
 );
 
+/** Ready-made answers any agent can insert into a reply. */
+export const savedReplies = pgTable(
+  "saved_replies",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    createdAt: createdAt(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("saved_replies_org_title_uq").on(t.orgId, t.title)],
+);
+
 export const emailOutbox = pgTable(
   "email_outbox",
   {
@@ -202,4 +218,5 @@ export type User = typeof users.$inferSelect;
 export type Organization = typeof organizations.$inferSelect;
 export type Ticket = typeof tickets.$inferSelect;
 export type Message = typeof messages.$inferSelect;
+export type SavedReply = typeof savedReplies.$inferSelect;
 export type Role = (typeof roleEnum.enumValues)[number];

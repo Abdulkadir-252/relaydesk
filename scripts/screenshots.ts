@@ -30,6 +30,7 @@ const shot = (name: string) => page.screenshot({ path: `docs/screenshots/${name}
 const base = `http://localhost:${PORT}`;
 
 await page.goto(`${base}/#/login`);
+await page.waitForSelector("input[name=email]");
 await shot("login");
 await page.fill("input[name=email]", "demo@relaydesk.local");
 await page.fill("input[name=password]", "demo-password-123");
